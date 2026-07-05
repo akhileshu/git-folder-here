@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: git-folder-here <github-folder-url>
+
+Clone a GitHub folder into the current directory.
+
+Example:
+  git-folder-here https://github.com/akhileshu/boilerplates-and-snippets/tree/main/next-express/src
+EOF
+}
+
+WORK_DIR=""
+
+fail() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 1
+}
+
+parse_url() {
+    local url=$1
+
+    [[ "$url" =~ ^https://github\.com/[^/]+/[^/]+/(tree|blob)/.+$ ]] || return 1
+
+    REPO_URL="${url%%/tree/*}"
+    REPO_URL="${REPO_URL%%/blob/*}"
+
+    local remainder=${url#"$REPO_URL"/}
+    remainder=${remainder#tree/}
+    remainder=${remainder#blob/}
+
+    REF_NAME=${remainder%%/*}
+    FOLDER_PATH=${remainder#*/}
+
+    [[ -n "$REF_NAME" && -n "$FOLDER_PATH" && "$FOLDER_PATH" != "$remainder" ]]
+}
+
+main() {
+    local url=${1:-}
+
+    if [[ -z "$url" || "$url" == "--help" || "$url" == "-h" ]]; then
+        usage
+        [[ -n "$url" ]] && exit 0
+        exit 1
+    fi
+
+    parse_url "$url" || fail "invalid GitHub folder URL: $url"
+
+    local folder_name=${FOLDER_PATH##*/}
+    WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/git-folder-here.XXXXXX")"
+    local source_dir=$PWD
+
+    cleanup() {
+        rm -rf "$WORK_DIR"
+    }
+    trap cleanup EXIT
+
+    printf 'Cloning %s from %s...\n' "$folder_name" "$REPO_URL"
+
+    git clone --depth 1 --branch "$REF_NAME" --filter=blob:none --sparse "$REPO_URL" "$WORK_DIR" >/dev/null 2>&1 \
+        || fail "git clone failed for $REPO_URL at ref $REF_NAME"
+
+    (
+        cd "$WORK_DIR"
+        git sparse-checkout set --no-cone "$FOLDER_PATH" >/dev/null 2>&1 \
+            || fail "folder not found in repository: $FOLDER_PATH"
+    )
+
+    local target_name=$folder_name
+    if [[ -e "$source_dir/$target_name" ]]; then
+        target_name="${folder_name}-$(date +%Y%m%d-%H%M%S)"
+    fi
+
+    mv "$WORK_DIR/$FOLDER_PATH" "$source_dir/$target_name" \
+        || fail "could not move $FOLDER_PATH into $source_dir"
+
+    printf 'Done: %s/%s\n' "$source_dir" "$target_name"
+}
+
+main "$@"
